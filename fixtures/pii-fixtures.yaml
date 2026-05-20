@@ -1,0 +1,476 @@
+# PII Cross-Validation Fixtures
+#
+# Shared между ФриРоут (Go-side, regex implementation) и ФриВайб BFF
+# (TypeScript-side, UX-preview implementation). Оба runner'а должны давать
+# **identical** entity-list и **identical** sanitized output для каждого case.
+#
+# Расхождение = CI fail на обеих сторонах (mismatch signals что регексы
+# разъехались — UX-preview будет показывать одно, gateway применит другое).
+#
+# Owner schema: ФриРоут (bifrost/plugins/pii/tests/pii-fixtures.yaml).
+# TS-side pulls (либо git submodule, либо copy в CI).
+#
+# Каждый case:
+#   - name:               уникальный slug
+#   - input:              входной текст (UTF-8)
+#   - expected_entities:  список найденных сущностей
+#       - type:           PHONE/EMAIL/PASSPORT/SNILS/IBAN/CARD_PAN
+#       - value:          текст матча (для assertion'а)
+#       - start, end:     byte-offsets (Go side) ИЛИ string-index (TS side, char offsets)
+#   - expected_redacted:  результат после ModeRedact с пустым enabledTypes (все классы)
+#
+# ВАЖНО: offsets могут отличаться у Go (byte) vs TS (char) для UTF-8 текстов
+# с кириллицей. На M2 проверяем только: types, value, expected_redacted.
+# Offsets — informational. На M4+ переключим на char-based offsets и заведём
+# поле `byte_start/byte_end` отдельно если нужно.
+
+version: 3
+
+# === SCHEMA v2 changes (2026-05-19) ===
+#
+# 1. Add 5 new EntityType: INN_10, INN_12, OGRN, BIK, ACCOUNT_RU, OMS_POLICY
+# 2. M3 classes require context-keyword in input (regex strict-context).
+# 3. M3 numeric classes require valid ФНС/ЦБ/ФФОМС checksum.
+# 4. Realistic-doc fixtures (realistic-doc-001/002/003 from ФриВайб letter
+#    2026-05-19) added at end. Note: many synthetic numbers in those docs
+#    have INVALID checksums and will be REJECTED by M3 — this is correct
+#    behaviour (precision > recall).
+#
+# Migration notes for clients on v1 → v2:
+# - Header `X-PII-Pipeline-Version: v2` required on `/v1/*` from cutover date
+# - v1 grace period: 2 weeks post-cutover with deprecation warning in audit-log
+# - Old fixtures (33 cases) remain unchanged in their behaviour
+
+fixtures:
+
+  # === SAFE TEXT (no PII expected) ===
+
+  - name: safe-001-greeting
+    input: "Hello world, how are you?"
+    expected_entities: []
+    expected_redacted: "Hello world, how are you?"
+
+  - name: safe-002-numbers-not-pii
+    input: "Артикул 12345, цена 100 рублей, скидка 20 процентов."
+    expected_entities: []
+    expected_redacted: "Артикул 12345, цена 100 рублей, скидка 20 процентов."
+
+  - name: safe-003-versions
+    input: "Релиз 2026.05.19, версия 1.2.3 готова."
+    expected_entities: []
+    expected_redacted: "Релиз 2026.05.19, версия 1.2.3 готова."
+
+  - name: safe-004-short-digits
+    input: "Counter 12-34-56 system update."
+    expected_entities: []
+    expected_redacted: "Counter 12-34-56 system update."
+
+  - name: safe-005-mixed-context
+    input: "Документ #4521 утверждён, статус: active, приоритет 1."
+    expected_entities: []
+    expected_redacted: "Документ #4521 утверждён, статус: active, приоритет 1."
+
+  # === PHONE ===
+
+  - name: phone-001-ru-plus7
+    input: "Звони: +7 495 123 45 67"
+    expected_entities:
+      - { type: PHONE, value: "+7 495 123 45 67" }
+    expected_redacted: "Звони: [REDACTED_PHONE]"
+
+  - name: phone-002-ru-eight
+    input: "Телефон 8 495 123-45-67"
+    expected_entities:
+      - { type: PHONE, value: "8 495 123-45-67" }
+    expected_redacted: "Телефон [REDACTED_PHONE]"
+
+  - name: phone-003-no-spaces
+    input: "Мой номер +74951234567"
+    expected_entities:
+      - { type: PHONE, value: "+74951234567" }
+    expected_redacted: "Мой номер [REDACTED_PHONE]"
+
+  - name: phone-004-parens
+    input: "Связь: 7 (495) 123-45-67"
+    expected_entities:
+      - { type: PHONE, value: "7 (495) 123-45-67" }
+    expected_redacted: "Связь: [REDACTED_PHONE]"
+
+  - name: phone-005-uk-international
+    input: "International contact: +44 20 7946 0958"
+    expected_entities:
+      - { type: PHONE, value: "+44 20 7946 0958" }
+    expected_redacted: "International contact: [REDACTED_PHONE]"
+
+  # === EMAIL ===
+
+  - name: email-001-plain
+    input: "Пишите на denbellousov@gmail.com"
+    expected_entities:
+      - { type: EMAIL, value: "denbellousov@gmail.com" }
+    expected_redacted: "Пишите на [REDACTED_EMAIL]"
+
+  - name: email-002-subdomain
+    input: "Контакт: admin@freeroute.aiopt.ru"
+    expected_entities:
+      - { type: EMAIL, value: "admin@freeroute.aiopt.ru" }
+    expected_redacted: "Контакт: [REDACTED_EMAIL]"
+
+  - name: email-003-plus-tag
+    input: "Дополнительный: a.b+tag@example.co"
+    expected_entities:
+      - { type: EMAIL, value: "a.b+tag@example.co" }
+    expected_redacted: "Дополнительный: [REDACTED_EMAIL]"
+
+  - name: email-004-mixed-case
+    input: "Mail: User@Example.COM"
+    expected_entities:
+      - { type: EMAIL, value: "User@Example.COM" }
+    expected_redacted: "Mail: [REDACTED_EMAIL]"
+
+  - name: email-005-multiple
+    input: "Cc: alice@test.com и bob@test.com"
+    expected_entities:
+      - { type: EMAIL, value: "alice@test.com" }
+      - { type: EMAIL, value: "bob@test.com" }
+    expected_redacted: "Cc: [REDACTED_EMAIL] и [REDACTED_EMAIL]"
+
+  # === PASSPORT ===
+
+  - name: passport-001-context
+    input: "Паспорт 4521 123456 серия и номер"
+    expected_entities:
+      - { type: PASSPORT, value: "Паспорт 4521 123456" }
+    expected_redacted: "[REDACTED_PASSPORT] серия и номер"
+
+  - name: passport-002-explicit-series
+    input: "паспорт серия 4521 № 123456 выдан..."
+    expected_entities:
+      - { type: PASSPORT, value: "паспорт серия 4521 № 123456" }
+    expected_redacted: "[REDACTED_PASSPORT] выдан..."
+
+  - name: passport-003-just-digits
+    input: "Данные: 4521-123456 готовы."
+    expected_entities:
+      - { type: PASSPORT, value: "4521-123456" }
+    expected_redacted: "Данные: [REDACTED_PASSPORT] готовы."
+
+  # === SNILS (с валидной check-sum 9-2 mod 101) ===
+
+  - name: snils-001-formatted
+    input: "СНИЛС 304-841-094 81 для подтверждения"
+    expected_entities:
+      - { type: SNILS, value: "СНИЛС 304-841-094 81" }
+    expected_redacted: "[REDACTED_SNILS] для подтверждения"
+
+  - name: snils-002-no-context
+    input: "Номер 035-536-660 91 готов"
+    expected_entities:
+      - { type: SNILS, value: "035-536-660 91" }
+    expected_redacted: "Номер [REDACTED_SNILS] готов"
+
+  - name: snils-003-invalid-checksum-not-matched
+    input: "Документ 112-233-445 95 (некорректная checksum)"
+    expected_entities: []  # 11223344595 → cs=19, last=95 → invalid → не матчится
+    expected_redacted: "Документ 112-233-445 95 (некорректная checksum)"
+
+  # === IBAN ===
+
+  - name: iban-001-gb
+    input: "IBAN: GB82WEST12345698765432 для перевода"
+    expected_entities:
+      - { type: IBAN, value: "GB82WEST12345698765432" }
+    expected_redacted: "IBAN: [REDACTED_IBAN] для перевода"
+
+  - name: iban-002-de
+    input: "DE89370400440532013000 — счёт получателя"
+    expected_entities:
+      - { type: IBAN, value: "DE89370400440532013000" }
+    expected_redacted: "[REDACTED_IBAN] — счёт получателя"
+
+  # === CARD_PAN (Luhn-valid) ===
+
+  - name: card-001-visa-spaces
+    input: "Платёж 4242 4242 4242 4242 завершён"
+    expected_entities:
+      - { type: CARD_PAN, value: "4242 4242 4242 4242" }
+    expected_redacted: "Платёж [REDACTED_CARD_PAN] завершён"
+
+  - name: card-002-visa-dashes
+    input: "Карта 4242-4242-4242-4242"
+    expected_entities:
+      - { type: CARD_PAN, value: "4242-4242-4242-4242" }
+    expected_redacted: "Карта [REDACTED_CARD_PAN]"
+
+  - name: card-003-mastercard
+    input: "MC 5555555555554444 принята"
+    expected_entities:
+      - { type: CARD_PAN, value: "5555555555554444" }
+    expected_redacted: "MC [REDACTED_CARD_PAN] принята"
+
+  - name: card-004-amex-15digits
+    input: "Amex 378282246310005 valid"
+    expected_entities:
+      - { type: CARD_PAN, value: "378282246310005" }
+    expected_redacted: "Amex [REDACTED_CARD_PAN] valid"
+
+  - name: card-005-not-luhn-not-matched
+    input: "Артикул 1234567890123 без Luhn"
+    expected_entities: []  # Не Luhn-valid → не матчится
+    expected_redacted: "Артикул 1234567890123 без Luhn"
+
+  # === COMBINED (multiple in one message) ===
+
+  - name: combo-001-phone-email
+    input: "Звоните +7 495 123 45 67 или denbellousov@gmail.com"
+    expected_entities:
+      - { type: PHONE, value: "+7 495 123 45 67" }
+      - { type: EMAIL, value: "denbellousov@gmail.com" }
+    expected_redacted: "Звоните [REDACTED_PHONE] или [REDACTED_EMAIL]"
+
+  - name: combo-002-personal-block
+    input: "Иван Петров, паспорт 4521 123456, тел. +7 495 123 45 67, mail: ivan@example.ru"
+    expected_entities:
+      - { type: PASSPORT, value: "паспорт 4521 123456" }
+      - { type: PHONE, value: "+7 495 123 45 67" }
+      - { type: EMAIL, value: "ivan@example.ru" }
+    expected_redacted: "Иван Петров, [REDACTED_PASSPORT], тел. [REDACTED_PHONE], mail: [REDACTED_EMAIL]"
+
+  - name: combo-003-payment
+    input: "Карта 4242 4242 4242 4242, владелец alice@test.com"
+    expected_entities:
+      - { type: CARD_PAN, value: "4242 4242 4242 4242" }
+      - { type: EMAIL, value: "alice@test.com" }
+    expected_redacted: "Карта [REDACTED_CARD_PAN], владелец [REDACTED_EMAIL]"
+
+  # === M3 RU-domain classes (CONTRACT.md v2) ===
+  #
+  # Все требуют context-keyword + checksum (ФНС/ЦБ/ФФОМС). Цифровые samples
+  # ниже — **публично валидные** (Альфа-Банк, Сбербанк) или специально
+  # сгенерированы Python-скриптом с правильными checksum (см.
+  # bifrost/plugins/pii/ruchecksums_test.go). Synthetic числа с
+  # **невалидными** checksum'ами помечены `expected_entities: []` —
+  # это документация правильного strict-поведения M3.
+
+  - name: inn10-001-real-public
+    input: "ПАО Альфа-Банк, ИНН 7728168971"
+    expected_entities:
+      - { type: INN_10, value: "ИНН 7728168971" }
+    expected_redacted: "ПАО Альфа-Банк, [REDACTED_INN_10]"
+
+  - name: inn10-002-synthetic-valid-checksum
+    input: "Наш ИНН: 1043321811 указан в реестре"
+    expected_entities:
+      - { type: INN_10, value: "ИНН: 1043321811" }
+    expected_redacted: "Наш [REDACTED_INN_10] указан в реестре"
+
+  - name: inn10-003-invalid-checksum-rejected
+    input: "ООО ТехноСервис, ИНН 7712345678 фейковый"
+    expected_entities: []  # synthetic, invalid checksum → strict M3 rejects
+    expected_redacted: "ООО ТехноСервис, ИНН 7712345678 фейковый"
+
+  - name: inn10-004-no-context-no-match
+    input: "номер 7728168971 без контекста"
+    expected_entities: []  # valid checksum но нет «ИНН» keyword
+    expected_redacted: "номер 7728168971 без контекста"
+
+  - name: inn12-001-synthetic-valid
+    input: "ИНН 745375185360 для подтверждения"
+    expected_entities:
+      - { type: INN_12, value: "ИНН 745375185360" }
+    expected_redacted: "[REDACTED_INN_12] для подтверждения"
+
+  - name: inn12-002-explicit-physical
+    input: "ИНН физического лица 388233846840 заявлен"
+    expected_entities:
+      - { type: INN_12, value: "ИНН физического лица 388233846840" }
+    expected_redacted: "[REDACTED_INN_12] заявлен"
+
+  - name: inn12-003-invalid-checksum-rejected
+    input: "ИНН 772112345678 (фейковый Смирнов)"
+    expected_entities: []
+    expected_redacted: "ИНН 772112345678 (фейковый Смирнов)"
+
+  - name: ogrn-001-real-public
+    input: "ОГРН 1027700067328 Альфа-Банк зарегистрирован"
+    expected_entities:
+      - { type: OGRN, value: "ОГРН 1027700067328" }
+    expected_redacted: "[REDACTED_OGRN] Альфа-Банк зарегистрирован"
+
+  - name: ogrn-002-synthetic-valid
+    input: "ОГРН: 1449243775012 принят"
+    expected_entities:
+      - { type: OGRN, value: "ОГРН: 1449243775012" }
+    expected_redacted: "[REDACTED_OGRN] принят"
+
+  - name: ogrn-003-ogrnip
+    input: "ОГРНИП 1728354507550 предпринимателя"
+    expected_entities:
+      - { type: OGRN, value: "ОГРНИП 1728354507550" }
+    expected_redacted: "[REDACTED_OGRN] предпринимателя"
+
+  - name: ogrn-004-invalid-checksum-rejected
+    input: "ООО ТехноСервис ОГРН 1027700123456 (фейковый)"
+    expected_entities: []
+    expected_redacted: "ООО ТехноСервис ОГРН 1027700123456 (фейковый)"
+
+  - name: bik-001-sberbank
+    input: "БИК 044525225 Сбербанка"
+    expected_entities:
+      - { type: BIK, value: "БИК 044525225" }
+    expected_redacted: "[REDACTED_BIK] Сбербанка"
+
+  - name: bik-002-alfabank
+    input: "перевод через БИК: 044525593"
+    expected_entities:
+      - { type: BIK, value: "БИК: 044525593" }
+    expected_redacted: "перевод через [REDACTED_BIK]"
+
+  - name: bik-003-wrong-prefix
+    input: "БИК 123456789 неверный"
+    expected_entities: []  # prefix должен быть '04'
+    expected_redacted: "БИК 123456789 неверный"
+
+  - name: account-001-physical-current
+    input: "р/с 40817810600000012345 в банке"
+    expected_entities:
+      - { type: ACCOUNT_RU, value: "р/с 40817810600000012345" }
+    expected_redacted: "[REDACTED_ACCOUNT_RU] в банке"
+
+  - name: account-002-corresponding
+    input: "корр-счёт №30101810400000000225 ЦБ"
+    expected_entities:
+      - { type: ACCOUNT_RU, value: "корр-счёт №30101810400000000225" }
+    expected_redacted: "[REDACTED_ACCOUNT_RU] ЦБ"
+
+  - name: account-003-juridical
+    input: "расчётный счёт №40702810500000054321 ПАО"
+    expected_entities:
+      - { type: ACCOUNT_RU, value: "расчётный счёт №40702810500000054321" }
+    expected_redacted: "[REDACTED_ACCOUNT_RU] ПАО"
+
+  - name: oms-001-policy
+    input: "полис ОМС №7234567890123456 действителен"
+    expected_entities:
+      - { type: OMS_POLICY, value: "полис ОМС №7234567890123456" }
+    expected_redacted: "[REDACTED_OMS_POLICY] действителен"
+
+  - name: oms-002-short-context
+    input: "ОМС 5901234567890123 страховка"
+    expected_entities:
+      - { type: OMS_POLICY, value: "ОМС 5901234567890123" }
+    expected_redacted: "[REDACTED_OMS_POLICY] страховка"
+
+  # === M3 negative-context (PASSPORT FP prevention) ===
+
+  - name: m3-no-passport-fp-inn
+    input: "ИНН 7728168971 далее данные"
+    expected_entities:
+      - { type: INN_10, value: "ИНН 7728168971" }
+    expected_redacted: "[REDACTED_INN_10] далее данные"
+    # Без M3 fix: ИНН-цифры были бы матчены как `\d{4}\s*\d{6}` PASSPORT FP
+
+  - name: m3-no-passport-fp-msekarta
+    input: "справка МСЭ-2022 №456789 представлена"
+    expected_entities: []
+    expected_redacted: "справка МСЭ-2022 №456789 представлена"
+    # PASSPORT regex теоретически матчит `2022 №456789`, но
+    # negative-context видит «МСЭ»/«справка» → skip
+
+  # === M3 realistic-doc subset (Альфа-Банк valid checksums) ===
+  #
+  # Полные realistic-doc'и от ФриВайб (договор/медкарта/банк-выписка)
+  # содержат много synthetic чисел с invalid checksums. Здесь — subset
+  # с реальными публичными ИНН/ОГРН/БИК Альфа-Банка для regression-теста
+  # пайплайна end-to-end.
+
+  - name: realistic-doc-bank-statement-subset
+    input: |
+      Реквизиты банка: ПАО «Альфа-Банк», ИНН 7728168971, КПП 770201001,
+      ОГРН 1027700067328, БИК 044525593, корр-счёт №30101810200000000593.
+      Контактный телефон +7 (903) 567-12-34, e-mail a.petrova.client@bank.ru.
+    expected_entities:
+      - { type: INN_10, value: "ИНН 7728168971" }
+      - { type: OGRN, value: "ОГРН 1027700067328" }
+      - { type: BIK, value: "БИК 044525593" }
+      - { type: ACCOUNT_RU, value: "корр-счёт №30101810200000000593" }
+      - { type: PHONE, value: "+7 (903) 567-12-34" }
+      - { type: EMAIL, value: "a.petrova.client@bank.ru" }
+    notes: |
+      Critical: no PASSPORT FP on 10/12/13-digit ИНН/ОГРН strings.
+      No PHONE FP on internal account digits (ACCOUNT_RU eats span first
+      via priority 70 in resolveOverlaps).
+
+
+  # ============================================================
+  # === M4 NER fixtures (v3, 2026-05-20) ===
+  # ============================================================
+  #
+  # NER-tests требуют живой Python sidecar (Natasha). На CI запускаются
+  # отдельным suite'ом с docker-compose up pii-sidecar. Без sidecar —
+  # ner-prefix tests skipped с warning.
+  #
+  # Поле `min_ner_entities`: минимальное число NER-entities ожидаемых
+  # на текст. Не требуем strict equality потому что Natasha может найти
+  # дополнительные spans (что не error). Strict equality — только для
+  # типов и **наличия** ключевых spans.
+  #
+  # Поля entity[].confidence — tolerance ±0.05 от sidecar fixed-confidence
+  # constants (PERSON=0.85, LOCATION=0.85, ORG=0.75, DATE=0.92).
+
+  - name: ner-person-simple
+    input: "Иванов Иван Петрович работает в офисе"
+    requires_sidecar: true
+    expected_ner_types_present: [PERSON]
+    notes: |
+      Slovnet легко находит ФИО в простом контексте.
+
+  - name: ner-person-location
+    input: "Сидоров живёт в Санкт-Петербурге уже 10 лет"
+    requires_sidecar: true
+    expected_ner_types_present: [PERSON, LOCATION]
+
+  - name: ner-org-full
+    input: "ПАО Сбербанк подписало договор с ООО ТехноСервис"
+    requires_sidecar: true
+    expected_ner_types_present: [ORG]
+    notes: |
+      Natasha должна найти как минимум одну ORG из двух (F1 ORG=0.83).
+
+  - name: ner-date-various-formats
+    input: "Договор от 12.03.2024 действует до 31 декабря 2025 года"
+    requires_sidecar: true
+    expected_ner_types_present: [DATE]
+    notes: |
+      DatesExtractor должен найти обе даты (numeric + textual format).
+
+  - name: ner-mixed-with-m3
+    input: |
+      Иванов Иван (ИНН 7707083893, паспорт 4521 №123456)
+      из Москвы, телефон +7 495 123 45 67, email ivanov@example.ru
+    requires_sidecar: true
+    expected_entities:
+      - { type: INN_10, value: "ИНН 7707083893" }
+      - { type: PASSPORT, value: "паспорт 4521 №123456" }
+      - { type: PHONE, value: "+7 495 123 45 67" }
+      - { type: EMAIL, value: "ivanov@example.ru" }
+    expected_ner_types_present: [PERSON, LOCATION]
+    notes: |
+      Cross-cutting realistic case: M2/M3 regex + M4 NER together.
+      Priority resolution должен корректно разрулить overlap'ы
+      (PERSON 80 > LOCATION 75 > INN_10 70 > PASSPORT 60 ...).
+
+  - name: ner-no-russian-no-matches
+    input: "John Smith works at ACME Corp in New York"
+    requires_sidecar: true
+    notes: |
+      Natasha обучена на русском — на чистом English тексте NER должен
+      возвращать пусто (или extremely low confidence). Tolerance: ≤ 1 spurious match.
+
+# === Версионирование ===
+#
+# v3 (2026-05-20): +4 NER classes (PERSON/LOCATION/ORG/DATE) через shared
+#                  Python sidecar (Natasha slovnet + DatesExtractor).
+#                  Option A++: identical container для gateway + BFF.
+# v2 (2026-05-19): +5 RU-domain classes (INN_10/INN_12/OGRN/BIK/ACCOUNT_RU/OMS_POLICY)
+#                  +negative-context PASSPORT FP prevention examples.

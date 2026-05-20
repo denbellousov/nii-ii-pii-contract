@@ -1,0 +1,83 @@
+# NER cross-validation fixtures — M4 (v3 контракта).
+#
+# Аналог bifrost/plugins/pii/tests/pii-fixtures.yaml, но для NER-классов.
+# NER вероятностный (slovnet CRF) — точные offset'ы не фиксируем, проверяем:
+#   - типы найденных сущностей (set-равенство)
+#   - что value-подстрока присутствует в тексте
+#   - confidence >= confidence_min
+#
+# tolerance.confidence_delta — согласовано в letter-to-freeroute-pii-m3-go-ahead
+# §6.1: PER 0.85 / ORG 0.75 / LOCATION 0.85 / DATE 0.92, delta 0.05.
+
+version: 3
+
+fixtures:
+  # === PERSON ===
+  - name: person-001-full-fio
+    input: "Договор подписал Пётр Андреевич Смирнов."
+    expected_types: [PERSON]
+    expected_values: ["Пётр Андреевич Смирнов"]
+
+  - name: person-002-surname-initials
+    input: "Заказчик Иванова М. П. согласна с условиями."
+    expected_types: [PERSON]
+
+  - name: person-003-two-people
+    input: "Встречу провели Сергей Кузнецов и Анна Петрова."
+    expected_types: [PERSON, PERSON]
+
+  - name: person-004-no-person
+    input: "Платёж проведён согласно реквизитам в приложении."
+    expected_types: []
+
+  # === LOCATION ===
+  - name: location-001-city
+    input: "Офис компании расположен в Москве."
+    expected_types: [LOCATION]
+    expected_values: ["Москве"]
+
+  - name: location-002-two-cities
+    input: "Доставка из Санкт-Петербурга в Новосибирск."
+    expected_types: [LOCATION, LOCATION]
+
+  # === ORG ===
+  - name: org-001-ooo
+    input: "Исполнитель — ООО «ТехноСервис»."
+    expected_types: [ORG]
+
+  - name: org-002-bank
+    input: "Расчёты через ПАО Сбербанк."
+    expected_types: [ORG]
+
+  # === DATE ===
+  - name: date-001-full
+    input: "Договор заключён 15 марта 2024 года."
+    expected_types: [DATE]
+    expected_values: ["15 марта 2024 года"]
+
+  - name: date-002-numeric
+    input: "Дата рождения: 08.04.1972."
+    expected_types: [DATE]
+    expected_values: ["08.04.1972"]
+
+  - name: date-003-iso
+    input: "Создан 2024-03-15 в системе."
+    expected_types: [DATE]
+
+  # === COMBINED (realistic-doc subset) ===
+  - name: combo-001-contract-parties
+    input: "Стороны: Пётр Смирнов (ООО ТехноСервис, Москва) и Мария Иванова из Казани, договор от 12 января 2025 года."
+    expected_types: [PERSON, ORG, LOCATION, PERSON, LOCATION, DATE]
+
+  - name: combo-002-medical
+    input: "Пациент Иванова Мария Петровна, г. Новосибирск, приём 05.03.2026 у врача Кузнецова."
+    expected_types: [PERSON, LOCATION, DATE, PERSON]
+
+  # === SAFE (no NER) ===
+  - name: safe-001-numbers-only
+    input: "Артикул 12345, количество 20 штук, цена указана."
+    expected_types: []
+
+  - name: safe-002-empty
+    input: ""
+    expected_types: []
